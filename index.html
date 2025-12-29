@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Particle Morph System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        #container { position: relative; width: 100vw; height: 100vh; }
+        canvas { display: block; }
+        .ui {
+            position: absolute; top: 20px; left: 20px; color: white;
+            pointer-events: none; text-shadow: 0 0 5px rgba(0,0,0,1);
+        }
+        #video-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 160px; height: 120px; border: 2px solid #444; border-radius: 8px;
+            transform: scaleX(-1);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="ui">
+        <h1>AI Gesture Particles</h1>
+        <p>Pinch fingers to explode • Move palm to rotate</p>
+        <p id="current-shape">Shape: Sphere</p>
+    </div>
+    <video id="video-preview" autoplay></video>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script id="vertexShader" type="x-shader/x-vertex">
+        uniform float uTime;
+        uniform float uMorph;
+        uniform float uSize;
+        attribute vec3 targetPos;
+        varying vec3 vColor;
+
+        void main() {
+            // Morph between original position and target position
+            vec3 pos = mix(position, targetPos, uMorph);
+            
+            // Perlin-style noise displacement
+            pos.x += sin(pos.y * 0.5 + uTime) * 0.2;
+            pos.z += cos(pos.x * 0.5 + uTime) * 0.2;
+
+            vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+            gl_PointSize = uSize * (300.0 / -mvPosition.z);
+            gl_Position = projectionMatrix * mvPosition;
+            
+            // Color shifts based on position and morph
+            vColor = mix(vec3(0.1, 0.8, 1.0), vec3(1.0, 0.2, 0.5), uMorph);
+        }
+    </script>
+
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        varying vec3 vColor;
+        void main() {
+            float dist = distance(gl_PointCoord, vec2(0.5));
+            if (dist > 0.5) discard;
+            float alpha = 1.0 - (dist * 2.0);
+            gl_FragColor = vec4(vColor, alpha);
+        }
+    </script>
+
+    <script>
+        let scene, camera, renderer, particles, material;
+        const PARTICLE_COUNT = 15000;
+        let currentShapeIdx = 0;
+        const videoElement = document.getElementById('video-preview');
+
+        // --- Shape Generation Functions ---
+        const generateSphere = () => {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                arr[i3] = 10 * Math.cos(theta) * Math.sin(phi);
+                arr[i3 + 1] = 10 * Math.sin(theta) * Math.sin(phi);
+                arr[i3 + 2] = 10 * Math.cos(phi);
+            }
+            return arr;
+        };
+
+        const generateHeart = () => {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const t = Math.random() * Math.PI * 2;
+                arr[i3] = 0.6 * (16 * Math.pow(Math.sin(t), 3));
+                arr[i3 + 1] = 0.6 * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+                arr[i3 + 2] = (Math.random() - 0.5) * 5;
+            }
+            return arr;
+        };
+
+        const generateSaturn = () => {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                if (i < PARTICLE_COUNT * 0.6) {
+                    const phi = Math.random() * Math.PI * 2;
+                    const theta = Math.random() * Math.PI;
+                    arr[i3] = 7 * Math.sin(theta) * Math.cos(phi);
+                    arr[i3 + 1] = 7 * Math.sin(theta) * Math.sin(phi);
+                    arr[i3 + 2] = 7 * Math.cos(theta);
+                } else {
+                    const r = 12 + Math.random() * 4;
+                    const angle = Math.random() * Math.PI * 2;
+                    arr[i3] = Math.cos(angle) * r;
+                    arr[i3 + 1] = (Math.random() - 0.5) * 1;
+                    arr[i3 + 2] = Math.sin(angle) * r;
+                }
+            }
+            return arr;
+        };
+
+        // --- Core Setup ---
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 30;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const geometry = new THREE.BufferGeometry();
+            const initialPos = generateSphere();
+            geometry.setAttribute('position', new THREE.BufferAttribute(initialPos, 3));
+            geometry.setAttribute('targetPos', new THREE.BufferAttribute(generateHeart(), 3));
+
+            material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uMorph: { value: 0 },
+                    uSize: { value: 4.0 }
+                },
+                vertexShader: document.getElementById('vertexShader').textContent,
+                fragmentShader: document.getElementById('fragmentShader').textContent,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', onWindowResize);
+            animate();
+            initHandTracking();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- Hand Tracking Logic ---
+        function initHandTracking() {
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults((results) => {
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    const landmarks = results.multiHandLandmarks[0];
+                    
+                    // Pinch detection (Thumb tip to Index tip)
+                    const thumb = landmarks[4];
+                    const index = landmarks[8];
+                    const dist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+                    
+                    // Smoothly update Morph based on pinch
+                    material.uniforms.uMorph.value = THREE.MathUtils.lerp(
+                        material.uniforms.uMorph.value,
+                        dist * 4.0, 
+                        0.1
+                    );
+
+                    // Map Hand position to System Rotation
+                    particles.rotation.y = THREE.MathUtils.lerp(particles.rotation.y, (landmarks[9].x - 0.5) * 4, 0.1);
+                    particles.rotation.x = THREE.MathUtils.lerp(particles.rotation.x, (landmarks[9].y - 0.5) * 4, 0.1);
+                    
+                    // Gesture: If index finger is much higher than others, cycle shape (simple debounce)
+                    if (landmarks[8].y < landmarks[6].y - 0.1) {
+                        // Check if we should switch shape (logic for gesture triggers)
+                    }
+                }
+            });
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({ image: videoElement }); },
+                width: 640, height: 480
+            });
+            cameraUtils.start();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            material.uniforms.uTime.value += 0.01;
+            renderer.render(scene, camera);
+        }
+
+        // Cycle shapes every 5 seconds for demonstration
+        setInterval(() => {
+            currentShapeIdx = (currentShapeIdx + 1) % 3;
+            let nextData;
+            const label = document.getElementById('current-shape');
+            if(currentShapeIdx === 0) { nextData = generateSphere(); label.innerText = "Shape: Sphere"; }
+            if(currentShapeIdx === 1) { nextData = generateHeart(); label.innerText = "Shape: Heart"; }
+            if(currentShapeIdx === 2) { nextData = generateSaturn(); label.innerText = "Shape: Saturn"; }
+            
+            particles.geometry.attributes.targetPos.array.set(nextData);
+            particles.geometry.attributes.targetPos.needsUpdate = true;
+        }, 5000);
+
+        init();
+    </script>
+</body>
+</html>
